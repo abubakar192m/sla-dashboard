@@ -23,6 +23,7 @@ body { font-family: system-ui, sans-serif; max-width: 900px; margin: 2rem auto; 
 .badge { padding: 2px 8px; border-radius: 12px; color: #fff; font-size: 0.85em; }
 .met { background: #2e7d32; } .on_track { background: #1565c0; }
 .at_risk { background: #ef6c00; } .breached { background: #c62828; }
+.missing { background: #616161; }
 table { border-collapse: collapse; width: 100%; }
 th, td { border-bottom: 1px solid #ddd; padding: 8px; text-align: left; }
 </style></head>
@@ -35,6 +36,7 @@ th, td { border-bottom: 1px solid #ddd; padding: 8px; text-align: left; }
   <span class="badge on_track">on track: {{ s.by_overall.on_track }}</span>
   <span class="badge at_risk">at risk: {{ s.by_overall.at_risk }}</span>
   <span class="badge breached">breached: {{ s.by_overall.breached }}</span>
+  <span class="badge missing">missing evidence: {{ s.by_overall.missing }}</span>
 </p>
 <table>
 <tr><th>ID</th><th>Title</th><th>Priority</th><th>Owner</th>
@@ -60,7 +62,7 @@ def load_tickets():
 def dashboard():
     now = datetime.now()
     evaluated = [evaluate(row, now) for row in load_tickets()]
-    order = {"breached": 0, "at_risk": 1, "on_track": 2, "met": 3}
+    order = {"breached": 0, "missing": 1, "at_risk": 2, "on_track": 3, "met": 4}
     evaluated.sort(key=lambda t: order[t["overall"]])
     return render_template_string(
         TEMPLATE,

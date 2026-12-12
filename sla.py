@@ -8,6 +8,8 @@ transparent in a portfolio demo). A ticket is:
 - "at_risk"   -- the deadline is within 25% of its window and still open
 - "on_track"  -- otherwise, or already resolved inside its targets
 - "met"       -- resolved inside both targets
+- "missing"   -- the ticket is resolved but the timestamp that would
+  prove a leg was met is absent, so it cannot be counted as met
 """
 
 from datetime import datetime, timedelta
@@ -41,20 +43,31 @@ def evaluate(ticket, now):
     response_deadline = created + timedelta(hours=response_h)
     resolution_deadline = created + timedelta(hours=resolution_h)
 
-    def state(event_time, deadline, window_h):
+    def state(event_time, deadline, window_h, *, event_required=False):
         if event_time is not None:
             return "met" if event_time <= deadline else "breached"
+        # The event should already have happened (ticket resolved) but
+        # its timestamp is missing: no evidence it was met, so do not
+        # report on_track/met for that leg.
+        if event_required:
+            return "missing"
         if now > deadline:
             return "breached"
         if now > deadline - timedelta(hours=window_h * AT_RISK_FRACTION):
             return "at_risk"
         return "on_track"
 
-    response_state = state(first_response, response_deadline, response_h)
-    resolution_state = state(resolved, resolution_deadline, resolution_h)
+    is_resolved = resolved is not None or ticket.get("status") == "resolved"
+    response_state = state(first_response, response_deadline, response_h,
+                           event_required=is_resolved)
+    # A ticket marked resolved with no resolved_at is also missing evidence.
+    resolution_state = state(resolved, resolution_deadline, resolution_h,
+                             event_required=ticket.get("status") == "resolved")
 
     if "breached" in (response_state, resolution_state):
         overall = "breached"
+    elif "missing" in (response_state, resolution_state):
+        overall = "missing"
     elif "at_risk" in (response_state, resolution_state):
         overall = "at_risk"
     elif resolved is not None:
@@ -80,7 +93,7 @@ def evaluate(ticket, now):
 def summarise(evaluated):
     """Aggregate counts + compliance percentages for a list of evaluated tickets."""
     total = len(evaluated)
-    by_overall = {k: 0 for k in ("met", "on_track", "at_risk", "breached")}
+    by_overall = {k: 0 for k in ("met", "on_track", "at_risk", "breached", "missing")}
     for t in evaluated:
         by_overall[t["overall"]] += 1
     closed = [t for t in evaluated if t["status"] == "resolved"]
