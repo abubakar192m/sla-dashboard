@@ -91,7 +91,7 @@ ID  Priority  Overall   Response  Resolution Title
   `?demo=1` for relative demo data)
 - `tickets.csv` — fixed October 2026 sample dataset of 8 support tickets
 - `tests/` — pytest suite for the SLA logic, CLI, demo data and dashboard
-- `requirements.txt` — Flask and pytest
+- `requirements.txt` — Flask and pytest (pinned)
 
 ## Try your own data
 
@@ -103,3 +103,7 @@ happened yet. Priorities must be P1–P4 and timestamps must be
 missing column — is reported with a clear error naming the ticket (for
 example `error: ticket 9: unknown priority 'P9' (expected one of P1, P2,
 P3, P4)`) and a non-zero exit code, instead of a traceback.
+
+## License
+
+MIT — see `LICENSE`.
