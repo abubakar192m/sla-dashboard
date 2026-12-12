@@ -22,6 +22,35 @@ if it is inside the last 25% of its window and still open, **on track**
 otherwise, **met** if it was resolved inside both targets, and **missing**
 if it is resolved but a timestamp that would prove a leg was met is absent.
 
+### SLA clock: 24/7 or business hours
+
+By default every hour counts: a P1 created Friday 16:30 breaches its
+1-hour response target at 17:30. Most real SLAs only count working hours,
+so you can switch the clock to **business hours**. Then the same ticket
+is due Monday 09:30 (30 minutes on Friday, 30 on Monday).
+
+- Only working hours on working days count; holidays are skipped.
+- A ticket created outside business hours starts its clock at the next
+  opening.
+- A deadline that lands exactly on closing time stays there.
+- "At risk" means the last 25% of the window **on the SLA clock** has
+  started.
+- "Time left" is still real (wall-clock) time until the deadline, so a
+  ticket due Monday morning shows e.g. `2d 0h` on Saturday.
+
+| Setting | CLI flag | Dashboard env var | Default |
+|---|---|---|---|
+| Business hours | `--business-hours 09:00-17:00` | `SLA_BUSINESS_HOURS` | off (24/7) |
+| Working days | `--workdays mon-fri` | `SLA_WORKDAYS` | `mon-fri` |
+| Holidays | `--holidays 2026-12-25,2026-12-26` | `SLA_HOLIDAYS` | none |
+
+Working days accept ranges and lists, including ranges across the
+weekend: `mon-fri`, `sun-thu`, `mon,wed,fri`, `mon-wed,sat`. Working days
+and holidays only apply together with business hours; setting them alone
+is an error rather than being silently ignored. Overnight shifts
+(e.g. `22:00-06:00`) are not supported. Times are local and have no
+timezone, like the ticket timestamps.
+
 ## How to run
 
 ```bash
@@ -44,11 +73,15 @@ python sla_report.py --owner Bassam --overall breached
 python sla_report.py --priority P1 --format csv > p1.csv
 python sla_report.py --demo --format json
 
+# Business-hours SLA clock (see "SLA clock" above)
+python sla_report.py --business-hours 09:00-17:00 --workdays mon-fri     --holidays 2026-12-25,2026-12-26
+
 # Web dashboard
 python app.py
 # then open http://127.0.0.1:5000        (reads tickets.csv)
 # or        http://127.0.0.1:5000/?demo=1 (relative demo data)
 # Use another file:  TICKETS_CSV=path/to/tickets.csv python app.py
+# Business hours:    SLA_BUSINESS_HOURS=09:00-17:00 SLA_HOLIDAYS=2026-12-25 python app.py
 
 # Tests and lint
 pytest -q
@@ -84,6 +117,7 @@ report time changes):
 
 ```
 SLA report as of 2026-12-12 12:06
+SLA clock: 24/7 (every hour counts)
 Demo data: sample tickets generated relative to the report time (not read from a file).
 Tickets: 8  |  Open: 6  |  Closed: 2  |  Closed within SLA: 50.0%
 Status counts: breached: 2  missing: 1  at risk: 2  on track: 2  met: 1
@@ -94,6 +128,7 @@ The bundled `tickets.csv` at its snapshot time
 
 ```
 SLA report as of 2026-10-28 10:30
+SLA clock: 24/7 (every hour counts)
 Tickets: 8  |  Open: 5  |  Closed: 3  |  Closed within SLA: 66.7%
 Status counts: breached: 6  missing: 0  at risk: 0  on track: 0  met: 2
 
@@ -108,16 +143,42 @@ ID  Priority  Overall   Response  Resolution Time left        Title
 6   P3        met       met       met        -                Weekly report email not received
 ```
 
+The same snapshot on a business-hours clock, with 27 October as a
+holiday. Fewer tickets are breached because nights and the holiday no
+longer count against them
+(`python sla_report.py --now "2026-10-28 10:30" --business-hours 09:00-17:00 --holidays 2026-10-27`):
+
+```
+SLA report as of 2026-10-28 10:30
+SLA clock: business hours Mon-Fri 09:00-17:00, 1 holiday excluded
+Tickets: 8  |  Open: 5  |  Closed: 3  |  Closed within SLA: 66.7%
+Status counts: breached: 1  missing: 0  at risk: 0  on track: 5  met: 2
+
+ID  Priority  Overall   Response  Resolution Time left        Title
+1   P1        breached  met       breached   -                Payment gateway timeout on checkout
+5   P1        on_track  met       on_track   2h 30m           Account locked after password reset
+7   P2        on_track  on_track  on_track   2h 30m           Dashboard chart shows stale data
+2   P2        on_track  met       on_track   1d 23h           Login page slow for some users
+8   P3        on_track  met       on_track   6d 6h            Bulk import fails on large files
+4   P4        on_track  met       on_track   19d 6h           Feature request: dark mode
+3   P2        met       met       met        -                Invoice PDF shows wrong total
+6   P3        met       met       met        -                Weekly report email not received
+```
+
 ## Files
 
 - `sla.py` — SLA targets, evaluation, CSV loading/validation, sorting,
   filtering, countdowns and demo-data generation (no framework dependency)
+- `business_hours.py` — 24/7 and business-hours SLA clocks, and parsing of
+  the hours / working days / holidays settings
 - `sla_report.py` — command-line report (`argparse`: optional CSV path,
-  `--now`, `--demo`, `--format table|json|csv`, filters)
-- `app.py` — Flask dashboard (`/`) and JSON API (`/api/tickets`)
+  `--now`, `--demo`, `--format table|json|csv`, filters, business hours)
+- `app.py` — Flask dashboard (`/`) and JSON API (`/api/tickets`); SLA clock
+  from `SLA_*` environment variables
 - `templates/` — dashboard and error page HTML
 - `tickets.csv` — fixed October 2026 sample dataset of 8 support tickets
-- `tests/` — pytest suite for the SLA logic, CLI, demo data, dashboard and API
+- `tests/` — pytest suite for the SLA logic, business-hours clock, CLI, demo
+  data, dashboard and API
 - `requirements.txt` — Flask (pinned); `requirements-dev.txt` adds pytest
   and ruff (pinned)
 - `pyproject.toml` — project metadata and pytest/ruff settings
