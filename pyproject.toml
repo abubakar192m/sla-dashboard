@@ -1,0 +1,20 @@
+[project]
+name = "sla-dashboard"
+version = "0.2.0"
+description = "Support ticket SLA tracker: CLI report, Flask dashboard and JSON API."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["Flask>=3,<4"]
+
+[project.optional-dependencies]
+dev = ["pytest>=9", "ruff>=0.6"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]

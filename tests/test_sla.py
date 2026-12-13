@@ -1,13 +1,11 @@
 from datetime import datetime
 
-import csv
-
-from sla import evaluate, parse_ts, summarise
+from sla import evaluate, load_tickets, parse_ts, summarise
 
 
 def load_sample_rows():
-    with open("tickets.csv", newline="", encoding="utf-8") as f:
-        return list(csv.DictReader(f))
+    # Bundled tickets.csv, located relative to sla.py, not the cwd.
+    return load_tickets()
 
 
 def test_parse_ts_handles_empty_values():
@@ -34,34 +32,24 @@ def test_evaluate_and_summarise_with_sample_data():
     }
 
 
-def _row(**overrides):
-    row = {
-        "id": "9", "title": "Test", "priority": "P2", "channel": "email",
-        "created_at": "2026-10-26 09:00", "first_response_at": "2026-10-26 09:30",
-        "resolved_at": "2026-10-26 12:00", "status": "resolved", "owner": "Bassam",
-    }
-    row.update(overrides)
-    return row
-
-
-def test_resolved_without_first_response_is_missing_not_met():
+def test_resolved_without_first_response_is_missing_not_met(make_row):
     now = datetime(2026, 10, 26, 13, 0)
-    result = evaluate(_row(first_response_at=""), now)
+    result = evaluate(make_row(first_response_at=""), now)
     assert result["response_state"] == "missing"
     assert result["resolution_state"] == "met"
     assert result["overall"] == "missing"
 
 
-def test_resolved_status_without_resolved_at_is_missing():
+def test_resolved_status_without_resolved_at_is_missing(make_row):
     now = datetime(2026, 10, 26, 13, 0)
-    result = evaluate(_row(resolved_at=""), now)
+    result = evaluate(make_row(resolved_at=""), now)
     assert result["resolution_state"] == "missing"
     assert result["overall"] == "missing"
 
 
-def test_open_without_first_response_before_deadline_is_on_track():
+def test_open_without_first_response_before_deadline_is_on_track(make_row):
     now = datetime(2026, 10, 26, 10, 0)
-    result = evaluate(_row(first_response_at="", resolved_at="",
+    result = evaluate(make_row(first_response_at="", resolved_at="",
                            status="open"), now)
     assert result["response_state"] == "on_track"
     assert result["overall"] == "on_track"

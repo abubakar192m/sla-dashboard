@@ -6,17 +6,23 @@ transparent in a portfolio demo). A ticket is:
 
 - "breached"  -- a target deadline has passed without the event happening
 - "at_risk"   -- the deadline is within 25% of its window and still open
-- "on_track"  -- otherwise, or already resolved inside its targets
+- "on_track"  -- still open, with every pending deadline comfortably ahead
 - "met"       -- resolved inside both targets
-- "missing"   -- the ticket is resolved but the timestamp that would
+- "missing"   -- the ticket is closed but the timestamp that would
   prove a leg was met is absent, so it cannot be counted as met
 
+A ticket is *closed* if it has a ``resolved_at`` timestamp or its status
+is one of ``CLOSED_STATUSES`` (compared case-insensitively).
+
 Invalid input (unknown priority, unparseable dates, missing columns or
-required values) raises ValueError naming the ticket and the problem,
-instead of leaking a bare KeyError/datetime error to the caller.
+required values, duplicate ticket ids) raises ValueError naming the
+ticket and the problem, instead of leaking a bare KeyError/datetime
+error to the caller.
 """
 
+import csv
 from datetime import datetime, timedelta
+from pathlib import Path
 
 # priority -> (first-response target hours, resolution target hours)
 SLA_TARGETS = {
@@ -27,6 +33,13 @@ SLA_TARGETS = {
 }
 
 AT_RISK_FRACTION = 0.25  # last quarter of the window counts as at-risk
+
+# Status values (lower-cased, stripped) that mean the ticket is finished.
+CLOSED_STATUSES = frozenset({"resolved", "closed", "done", "solved"})
+
+# Display / sort order: most urgent first.
+OVERALL_STATES = ("breached", "missing", "at_risk", "on_track", "met")
+OVERALL_ORDER = {state: i for i, state in enumerate(OVERALL_STATES)}
 
 REQUIRED_COLUMNS = (
     "id", "title", "priority", "channel", "created_at",
@@ -40,6 +53,10 @@ REQUIRED_VALUES = ("id", "title", "priority", "channel", "created_at",
 
 TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M"
 
+# The bundled sample, resolved next to this file so the CLI, dashboard
+# and tests work from any working directory.
+DEFAULT_TICKETS_PATH = Path(__file__).resolve().with_name("tickets.csv")
+
 
 def validate_columns(fieldnames):
     """Raise ValueError if a CSV header lacks any required column."""
@@ -48,12 +65,53 @@ def validate_columns(fieldnames):
             "missing required column(s): " + ", ".join(REQUIRED_COLUMNS)
             + " (the file has no header row)"
         )
-    missing = [c for c in REQUIRED_COLUMNS if c not in fieldnames]
+    present = {str(c).strip() for c in fieldnames}
+    missing = [c for c in REQUIRED_COLUMNS if c not in present]
     if missing:
         raise ValueError(
             "missing required column(s): " + ", ".join(missing)
             + " (expected columns: " + ", ".join(REQUIRED_COLUMNS) + ")"
         )
+
+
+def check_unique_ids(rows):
+    """Raise ValueError if two rows share a ticket id."""
+    seen = set()
+    for row in rows:
+        ticket_id = str(row.get("id") or "").strip()
+        if not ticket_id:
+            continue  # reported as a missing value by evaluate()
+        if ticket_id in seen:
+            raise ValueError(f"ticket {ticket_id}: duplicate ticket id")
+        seen.add(ticket_id)
+
+
+def load_tickets(path=None):
+    """Read and validate a tickets CSV, returning a list of row dicts.
+
+    ``path`` defaults to the bundled tickets.csv next to this module.
+    Files saved by Excel as "CSV UTF-8" start with a byte-order mark;
+    ``utf-8-sig`` strips it so the first column is still named ``id``.
+    Header names are stripped of surrounding whitespace.
+
+    Raises FileNotFoundError for a missing file and ValueError for a
+    file that is not UTF-8, lacks required columns or repeats an id.
+    """
+    path = Path(path) if path is not None else DEFAULT_TICKETS_PATH
+    try:
+        with open(path, newline="", encoding="utf-8-sig") as f:
+            reader = csv.DictReader(f)
+            validate_columns(reader.fieldnames)
+            rows = [
+                {str(k).strip(): v for k, v in row.items() if k is not None}
+                for row in reader
+            ]
+    except UnicodeDecodeError:
+        raise ValueError(
+            f"{path.name} is not valid UTF-8 text (save it as 'CSV UTF-8')"
+        ) from None
+    check_unique_ids(rows)
+    return rows
 
 
 def parse_ts(value, field="timestamp", ticket_id=None):
@@ -72,6 +130,26 @@ def parse_ts(value, field="timestamp", ticket_id=None):
             f"{where}invalid {field} {str(value).strip()!r} "
             f"(expected 'YYYY-MM-DD HH:MM')"
         ) from None
+
+
+def format_duration(delta):
+    """Render a timedelta as a compact countdown, e.g. '2h 15m' or '3d 4h'.
+
+    Negative durations are shown as 'overdue <duration>'.
+    """
+    minutes = int(delta.total_seconds() // 60)
+    prefix = ""
+    if minutes < 0:
+        prefix, minutes = "overdue ", -minutes
+    days, rem = divmod(minutes, 24 * 60)
+    hours, mins = divmod(rem, 60)
+    if days:
+        text = f"{days}d {hours}h"
+    elif hours:
+        text = f"{hours}h {mins}m"
+    else:
+        text = f"{mins}m"
+    return prefix + text
 
 
 def evaluate(ticket, now):
@@ -128,11 +206,16 @@ def evaluate(ticket, now):
             return "at_risk"
         return "on_track"
 
-    is_resolved = resolved is not None or ticket.get("status") == "resolved"
+    status = str(ticket["status"]).strip().lower()
+    status_says_closed = status in CLOSED_STATUSES
+    # One definition of "closed" used everywhere: a resolution timestamp
+    # or a closed-type status.
+    is_closed = resolved is not None or status_says_closed
+
     response_state = state(first_response, response_deadline, response_h,
-                           event_required=is_resolved)
+                           event_required=is_closed)
     resolution_state = state(resolved, resolution_deadline, resolution_h,
-                             event_required=ticket.get("status") == "resolved")
+                             event_required=status_says_closed)
 
     if "breached" in (response_state, resolution_state):
         overall = "breached"
@@ -145,19 +228,72 @@ def evaluate(ticket, now):
     else:
         overall = "on_track"
 
+    # Countdown to the earliest deadline still waiting on an event.
+    pending = []
+    if not is_closed:
+        if first_response is None:
+            pending.append(response_deadline)
+        if resolved is None:
+            pending.append(resolution_deadline)
+    next_deadline = min(pending) if pending else None
+
     return {
-        "id": ticket["id"],
+        "id": str(ticket["id"]).strip(),
         "title": ticket["title"],
         "priority": priority,
-        "channel": ticket["channel"],
-        "status": ticket["status"],
-        "owner": ticket["owner"],
+        "channel": str(ticket["channel"]).strip(),
+        "status": status,
+        "owner": str(ticket["owner"]).strip(),
+        "closed": is_closed,
         "response_state": response_state,
         "resolution_state": resolution_state,
         "overall": overall,
         "response_deadline": response_deadline.strftime(TIMESTAMP_FORMAT),
         "resolution_deadline": resolution_deadline.strftime(TIMESTAMP_FORMAT),
+        "next_deadline": (next_deadline.strftime(TIMESTAMP_FORMAT)
+                          if next_deadline else None),
+        "time_left": (format_duration(next_deadline - now)
+                      if next_deadline else None),
     }
+
+
+def _id_sort_key(ticket_id):
+    """Numeric ids sort numerically and before non-numeric ones."""
+    return (0, int(ticket_id), "") if ticket_id.isdigit() else (1, 0, ticket_id)
+
+
+def sort_key(evaluated_ticket):
+    """Most urgent first: by overall state, then nearest deadline, then id."""
+    t = evaluated_ticket
+    return (
+        OVERALL_ORDER[t["overall"]],
+        t["next_deadline"] is None,
+        t["next_deadline"] or "",
+        _id_sort_key(t["id"]),
+    )
+
+
+def sort_tickets(evaluated):
+    """Return evaluated tickets ordered by ``sort_key``."""
+    return sorted(evaluated, key=sort_key)
+
+
+FILTER_FIELDS = ("owner", "priority", "channel", "overall")
+
+
+def filter_tickets(evaluated, **criteria):
+    """Keep tickets matching every non-empty criterion (case-insensitive).
+
+    Accepted keys are ``FILTER_FIELDS``: owner, priority, channel and
+    overall (the SLA state). Empty or None values are ignored.
+    """
+    unknown = set(criteria) - set(FILTER_FIELDS)
+    if unknown:
+        raise ValueError("unknown filter(s): " + ", ".join(sorted(unknown)))
+    active = {k: str(v).strip().lower() for k, v in criteria.items()
+              if v is not None and str(v).strip()}
+    return [t for t in evaluated
+            if all(str(t[k]).lower() == v for k, v in active.items())]
 
 
 def demo_tickets(now=None):
@@ -210,7 +346,7 @@ def summarise(evaluated):
     by_overall = {k: 0 for k in ("met", "on_track", "at_risk", "breached", "missing")}
     for t in evaluated:
         by_overall[t["overall"]] += 1
-    closed = [t for t in evaluated if t["status"] == "resolved"]
+    closed = [t for t in evaluated if t["closed"]]
     met_closed = sum(1 for t in closed if t["overall"] == "met")
     return {
         "total": total,
