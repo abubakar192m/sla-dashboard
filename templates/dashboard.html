@@ -20,6 +20,7 @@ form.filters label { display: flex; flex-direction: column; font-size: 0.85em; g
 current time (not read from a file).</p>{% endif %}
 <p>As of {{ now }} &mdash; {{ s.total }} tickets, {{ s.open }} open,
 {{ s.closed }} closed, {{ s.closed_sla_met_pct }}% of closed tickets met SLA.</p>
+<p class="muted">SLA clock: {{ sla_clock }}</p>
 <p>
   <span class="badge met">met: {{ s.by_overall.met }}</span>
   <span class="badge on_track">on track: {{ s.by_overall.on_track }}</span>

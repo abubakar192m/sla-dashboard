@@ -11,6 +11,11 @@ file named by the TICKETS_CSV environment variable. Open
 http://127.0.0.1:5000/?demo=1 instead for sample tickets generated
 relative to the current time, with a mix of SLA statuses.
 
+SLA clock (environment variables; default is 24/7, every hour counts):
+    SLA_BUSINESS_HOURS=09:00-17:00   count only working hours
+    SLA_WORKDAYS=mon-fri             working days (default mon-fri)
+    SLA_HOLIDAYS=2026-12-25,...      dates excluded from the clock
+
 Query parameters (dashboard and /api/tickets):
     demo=1                      relative demo data instead of the CSV
     owner, priority, channel    filter tickets (case-insensitive)
@@ -25,6 +30,7 @@ from datetime import datetime
 
 from flask import Flask, jsonify, render_template, request
 
+from business_hours import calendar_from_options
 from sla import (
     DEFAULT_TICKETS_PATH,
     FILTER_FIELDS,
@@ -53,24 +59,37 @@ def _criteria():
     return {k: request.args.get(k, "").strip() for k in FILTER_FIELDS}
 
 
+def sla_calendar():
+    """The SLA clock configured by SLA_* environment variables."""
+    return calendar_from_options(
+        os.environ.get("SLA_BUSINESS_HOURS"),
+        os.environ.get("SLA_WORKDAYS"),
+        os.environ.get("SLA_HOLIDAYS"),
+    )
+
+
 def _evaluate_request(now):
     """Load + evaluate tickets for the current request.
 
-    Returns (all_evaluated, None) or (None, error message).
+    Returns (all_evaluated, calendar, None) or (None, None, error message).
     """
     try:
-        rows = demo_tickets(now) if _is_demo() else load_tickets(tickets_path())
-        return [evaluate(row, now) for row in rows], None
-    except FileNotFoundError:
-        return None, f"tickets file not found: {tickets_path()}"
+        calendar = sla_calendar()
     except ValueError as exc:
-        return None, str(exc)
+        return None, None, f"invalid SLA clock settings: {exc}"
+    try:
+        rows = demo_tickets(now) if _is_demo() else load_tickets(tickets_path())
+        return [evaluate(row, now, calendar) for row in rows], calendar, None
+    except FileNotFoundError:
+        return None, None, f"tickets file not found: {tickets_path()}"
+    except ValueError as exc:
+        return None, None, str(exc)
 
 
 @app.route("/")
 def dashboard():
     now = datetime.now()
-    evaluated, error = _evaluate_request(now)
+    evaluated, calendar, error = _evaluate_request(now)
     if error:
         return render_template("error.html", error=error), 500
 
@@ -92,6 +111,7 @@ def dashboard():
         options=options,
         now=now.strftime(TIMESTAMP_FORMAT),
         demo=_is_demo(),
+        sla_clock=calendar.describe(),
     )
 
 
@@ -99,13 +119,14 @@ def dashboard():
 def api_tickets():
     """JSON: summary + evaluated tickets, honouring demo/filter params."""
     now = datetime.now()
-    evaluated, error = _evaluate_request(now)
+    evaluated, calendar, error = _evaluate_request(now)
     if error:
         return jsonify({"error": error}), 500
     tickets = sort_tickets(filter_tickets(evaluated, **_criteria()))
     return jsonify({
         "as_of": now.strftime(TIMESTAMP_FORMAT),
         "demo": _is_demo(),
+        "sla_clock": calendar.describe(),
         "summary": summarise(tickets),
         "tickets": tickets,
     })

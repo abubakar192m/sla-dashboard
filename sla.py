@@ -1,8 +1,9 @@
 """SLA logic for the ticket dashboard.
 
-Each priority has a first-response target and a resolution target
-(in business hours, simplified here to plain hours so the maths stays
-transparent in a portfolio demo). A ticket is:
+Each priority has a first-response target and a resolution target, in
+hours on the SLA clock. By default every hour counts (24/7); pass a
+``business_hours.BusinessCalendar`` to ``evaluate`` to count only
+working hours on working days, skipping holidays. A ticket is:
 
 - "breached"  -- a target deadline has passed without the event happening
 - "at_risk"   -- the deadline is within 25% of its window and still open
@@ -23,6 +24,8 @@ error to the caller.
 import csv
 from datetime import datetime, timedelta
 from pathlib import Path
+
+from business_hours import ALWAYS_ON
 
 # priority -> (first-response target hours, resolution target hours)
 SLA_TARGETS = {
@@ -152,8 +155,14 @@ def format_duration(delta):
     return prefix + text
 
 
-def evaluate(ticket, now):
+def evaluate(ticket, now, calendar=ALWAYS_ON):
     """Return a dict with SLA status for one ticket row (dict of strings).
+
+    ``calendar`` decides which hours count toward the SLA targets:
+    ``ALWAYS_ON`` (default, every hour) or a
+    ``business_hours.BusinessCalendar`` (working hours only). Deadlines
+    and the at-risk point are computed on that clock; ``time_left`` is
+    wall-clock time until the next deadline.
 
     Raises ValueError (naming the ticket id) for a missing column or
     required value, an unknown priority, or an unparseable /
@@ -192,17 +201,23 @@ def evaluate(ticket, now):
                 f"{created.strftime(TIMESTAMP_FORMAT)}"
             )
 
-    response_deadline = created + timedelta(hours=response_h)
-    resolution_deadline = created + timedelta(hours=resolution_h)
+    response_deadline = calendar.add_hours(created, response_h)
+    resolution_deadline = calendar.add_hours(created, resolution_h)
+    # At risk once the last AT_RISK_FRACTION of the window (on the SLA
+    # clock) has started, i.e. after the first (1 - fraction) has elapsed.
+    response_risk_from = calendar.add_hours(
+        created, response_h * (1 - AT_RISK_FRACTION))
+    resolution_risk_from = calendar.add_hours(
+        created, resolution_h * (1 - AT_RISK_FRACTION))
 
-    def state(event_time, deadline, window_h, *, event_required=False):
+    def state(event_time, deadline, risk_from, *, event_required=False):
         if event_time is not None:
             return "met" if event_time <= deadline else "breached"
         if event_required:
             return "missing"
         if now > deadline:
             return "breached"
-        if now > deadline - timedelta(hours=window_h * AT_RISK_FRACTION):
+        if now > risk_from:
             return "at_risk"
         return "on_track"
 
@@ -212,9 +227,9 @@ def evaluate(ticket, now):
     # or a closed-type status.
     is_closed = resolved is not None or status_says_closed
 
-    response_state = state(first_response, response_deadline, response_h,
+    response_state = state(first_response, response_deadline, response_risk_from,
                            event_required=is_closed)
-    resolution_state = state(resolved, resolution_deadline, resolution_h,
+    resolution_state = state(resolved, resolution_deadline, resolution_risk_from,
                              event_required=status_says_closed)
 
     if "breached" in (response_state, resolution_state):

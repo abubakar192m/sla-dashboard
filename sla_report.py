@@ -6,6 +6,8 @@ Usage:
     python sla_report.py --demo                     # sample data relative to now
     python sla_report.py --format json              # machine-readable output
     python sla_report.py --owner Bassam --overall breached
+    python sla_report.py --business-hours 09:00-17:00 --holidays 2026-12-25
+                                                    # count working hours only
 """
 
 import argparse
@@ -14,6 +16,7 @@ import json
 import sys
 from datetime import datetime
 
+from business_hours import calendar_from_options
 from sla import (
     DEFAULT_TICKETS_PATH,
     OVERALL_STATES,
@@ -64,6 +67,18 @@ def build_parser():
     parser.add_argument(
         "--format", choices=("table", "json", "csv"), default="table",
         help="output format (default: table)")
+    clock = parser.add_argument_group(
+        "SLA clock (default: 24/7, every hour counts)")
+    clock.add_argument(
+        "--business-hours", metavar="HH:MM-HH:MM",
+        help="count only these hours toward SLA targets, e.g. 09:00-17:00")
+    clock.add_argument(
+        "--workdays", metavar="DAYS",
+        help="working days with --business-hours (default: mon-fri; "
+             "e.g. sun-thu or mon,wed,fri)")
+    clock.add_argument(
+        "--holidays", metavar="YYYY-MM-DD,...",
+        help="comma-separated dates excluded with --business-hours")
     filters = parser.add_argument_group("filters (case-insensitive)")
     filters.add_argument("--owner", help="only tickets owned by this person")
     filters.add_argument("--priority", choices=list(SLA_TARGETS),
@@ -80,9 +95,10 @@ def format_counts(by_overall):
                      for state in OVERALL_STATES)
 
 
-def print_table(tickets, summary, now, demo, out=None):
+def print_table(tickets, summary, now, demo, calendar, out=None):
     out = out or sys.stdout
     print(f"SLA report as of {now:%Y-%m-%d %H:%M}", file=out)
+    print(f"SLA clock: {calendar.describe()}", file=out)
     if demo:
         print("Demo data: sample tickets generated relative to the "
               "report time (not read from a file).", file=out)
@@ -106,11 +122,17 @@ def main(argv=None):
     if args.demo and args.path is not None:
         parser.error("--demo cannot be combined with a tickets file path")
 
+    try:
+        calendar = calendar_from_options(
+            args.business_hours, args.workdays, args.holidays)
+    except ValueError as exc:
+        parser.error(str(exc))
+
     now = args.now or datetime.now()
     path = args.path or DEFAULT_TICKETS_PATH
     try:
         rows = demo_tickets(now) if args.demo else load_tickets(path)
-        evaluated = [evaluate(row, now) for row in rows]
+        evaluated = [evaluate(row, now, calendar) for row in rows]
     except FileNotFoundError:
         print(f"error: tickets file not found: {path}", file=sys.stderr)
         return 2
@@ -125,6 +147,7 @@ def main(argv=None):
 
     if args.format == "json":
         json.dump({"as_of": now.strftime(TIMESTAMP_FORMAT), "demo": args.demo,
+                   "sla_clock": calendar.describe(),
                    "summary": summary, "tickets": tickets},
                   sys.stdout, indent=2)
         print()
@@ -134,7 +157,7 @@ def main(argv=None):
         writer.writeheader()
         writer.writerows(tickets)
     else:
-        print_table(tickets, summary, now, args.demo)
+        print_table(tickets, summary, now, args.demo, calendar)
     return 0
 
 
