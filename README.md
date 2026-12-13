@@ -1,5 +1,7 @@
 # Support SLA Dashboard
 
+[![Tests](https://github.com/abubakar192m/sla-dashboard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/abubakar192m/sla-dashboard/actions/workflows/ci.yml)
+
 A small operations tool that tracks whether support tickets meet their
 service-level agreements (SLAs). It reads tickets from a CSV file, evaluates
 first-response and resolution targets per priority, and shows the result two
